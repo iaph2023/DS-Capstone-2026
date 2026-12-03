@@ -23,8 +23,8 @@ ALL_Q   <- c("2013q3", "2013q4",
              "2026q1", "2026q2")
 TRIAL_Q <- c("2015q1", "2019q1", "2022q1", "2024q1")   # one per era
 
-QUARTERS <- TRIAL_Q     # <-- change to ALL_Q on the PC
-MEM      <- "4GB"       # <-- change to "12GB" on the PC
+QUARTERS <- ALL_Q     # <-- change to ALL_Q on the PC
+MEM      <- "16GB"       # <-- change to "12GB" on the PC
 # ---------------------------------------------------------------------------
 
 con <- dbConnect(duckdb())

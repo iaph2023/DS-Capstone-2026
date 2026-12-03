@@ -82,7 +82,7 @@ t_url <- eqr("core_ferceqr__transactions", EX_Q)
 # Introduction: A Dataset Nobody Can Use
 
 ::: {.callout-note title="Note on this draft"}
-Still a work in progress. **[TODO]** is something I owe, **[CHECK]** is
+Still a work in progress. **[TODO]** is something to do, **[CHECK]** is
 something I need to verify, and **[ADVISOR]** is a question for Prof. Safavi.
 Section 7 isn't drafted yet. All numbers come from one render on the date
 above.

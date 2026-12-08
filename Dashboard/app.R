@@ -6,10 +6,10 @@
 
 library(shiny); library(ggplot2); library(dplyr); library(tidyr); library(DT)
 
-tx_cube <- readRDS("data/tx_cube.rds")
-ct_cube <- readRDS("data/ct_cube.rds")
-ct_q    <- readRDS("data/contracts_q.rds")
-sellers <- readRDS("data/sellers.rds")
+tx_cube <- read.csv("data/tx_cube.csv",     stringsAsFactors = FALSE)
+ct_cube <- read.csv("data/ct_cube.csv",     stringsAsFactors = FALSE)
+ct_q    <- read.csv("data/contracts_q.csv", stringsAsFactors = FALSE)
+sellers <- read.csv("data/sellers.csv",     stringsAsFactors = FALSE)
 
 POMONA <- "#00553A"; ACCENT <- "#F08000"
 theme_eqr <- theme_minimal(base_size = 13) +

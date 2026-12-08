@@ -23,8 +23,8 @@ ALL_Q   <- c("2013q3", "2013q4",
              "2026q1", "2026q2")
 TRIAL_Q <- c("2015q1", "2019q1", "2022q1", "2024q1")   # one per era
 
-QUARTERS <- ALL_Q     # <-- change to ALL_Q on the PC
-MEM      <- "16GB"       # <-- change to "12GB" on the PC
+QUARTERS <- ALL_Q       # TRIAL_Q for a quick 4-quarter run
+MEM      <- "16GB"      # "4GB" on a laptop
 # ---------------------------------------------------------------------------
 
 con <- dbConnect(duckdb())
@@ -36,8 +36,8 @@ invisible(dbExecute(con, "SET preserve_insertion_order=false;"))
 BASE <- "https://s3.us-west-2.amazonaws.com/pudl.catalyst.coop/ferceqr"
 eqr  <- function(tb, yq) sprintf("%s/%s/%s.parquet", BASE, tb, yq)
 
-dir.create("dashboard/parts", recursive = TRUE, showWarnings = FALSE)
-dir.create("dashboard/data",  recursive = TRUE, showWarnings = FALSE)
+dir.create("Dashboard/parts", recursive = TRUE, showWarnings = FALSE)
+dir.create("Dashboard/data",  recursive = TRUE, showWarnings = FALSE)
 
 # A NULL in a grouping column would vanish from the filters, so every
 # categorical gets coalesced to an explicit label first.
@@ -114,7 +114,7 @@ cq_query <- function(q) sprintf("
 # ---------------------------------------------------------------------------
 for (i in seq_along(QUARTERS)) {
   q    <- QUARTERS[i]
-  dest <- sprintf("dashboard/parts/%s.rds", q)
+  dest <- sprintf("Dashboard/parts/%s.rds", q)
 
   if (file.exists(dest)) {
     message(sprintf("[%2d/%2d] %s  already done, skipping", i, length(QUARTERS), q))
@@ -141,7 +141,7 @@ for (i in seq_along(QUARTERS)) {
 # ---------------------------------------------------------------------------
 message("combining parts ...")
 
-parts <- lapply(sprintf("dashboard/parts/%s.rds", QUARTERS), function(p)
+parts <- lapply(sprintf("Dashboard/parts/%s.rds", QUARTERS), function(p)
   if (file.exists(p)) readRDS(p) else NULL)
 parts <- Filter(Negate(is.null), parts)
 
@@ -153,9 +153,9 @@ tx_cube <- bind_rows(lapply(parts, `[[`, "tx")) |> add_year()
 ct_cube <- bind_rows(lapply(parts, `[[`, "ct")) |> add_year()
 ct_q    <- bind_rows(lapply(parts, `[[`, "cq")) |> add_year()
 
-saveRDS(tx_cube, "dashboard/data/tx_cube.rds")
-saveRDS(ct_cube, "dashboard/data/ct_cube.rds")
-saveRDS(ct_q,    "dashboard/data/contracts_q.rds")
+write.csv(tx_cube, "Dashboard/data/tx_cube.csv",     row.names = FALSE)
+write.csv(ct_cube, "Dashboard/data/ct_cube.csv",     row.names = FALSE)
+write.csv(ct_q,    "Dashboard/data/contracts_q.csv", row.names = FALSE)
 
 # Seller list for the explorer tab, from the most recent quarter processed.
 last_q <- tail(sort(unique(tx_cube$year_quarter)), 1)
@@ -176,10 +176,10 @@ sellers <- dbGetQuery(con, sprintf("
    GROUP BY 1 ORDER BY contracts DESC",
   eqr("core_ferceqr__contracts", last_q)))
 
-saveRDS(sellers, "dashboard/data/sellers.rds")
+write.csv(sellers, "Dashboard/data/sellers.csv",     row.names = FALSE)
 
 dbDisconnect(con, shutdown = TRUE)
 
 message(sprintf("done. %d quarters, %s transaction groups, %.1f MB on disk.",
         length(parts), format(nrow(tx_cube), big.mark = ","),
-        sum(file.size(list.files("dashboard/data", full.names = TRUE))) / 1e6))
+        sum(file.size(list.files("Dashboard/data", full.names = TRUE))) / 1e6))

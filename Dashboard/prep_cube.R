@@ -47,35 +47,43 @@ NR <- function(col) sprintf("coalesce(%s, 'NOT REPORTED')", col)
 # Transactions: one row per quarter / region / market type / product / class
 # / term. Every measure here is ADDITIVE, which is what lets the app sum them
 # back up over any combination of filters and still be correct.
-#   rev and priced_mwh exist so the app can compute a volume-weighted price as
-#   sum(rev) / sum(priced_mwh). A median could not be re-aggregated this way.
+#
+# standardized_quantity is not actually standardized. It holds whatever unit
+# the filer used, and rate_units is what says which. Rows filed in $/KWH are
+# therefore a thousand times too large, and their price a thousand times too
+# small, so the CTE below converts both before anything is aggregated. In
+# 2019 Q1 those rows are 0.03% of the table and 92% of the reported energy.
+# pos_mwh_raw keeps the uncorrected total so the app can show both.
 # ---------------------------------------------------------------------------
 tx_query <- function(q) sprintf("
-  SELECT '%s' AS year_quarter,
-         %s AS ba,
-         %s AS market_type,
-         %s AS product,
-         %s AS class,
-         %s AS term,
-         count(*) AS n_rows,
-         sum(CASE WHEN standardized_quantity > 0
-                  THEN standardized_quantity ELSE 0 END)   AS pos_mwh,
-         sum(CASE WHEN standardized_quantity < 0
-                  THEN -standardized_quantity ELSE 0 END)  AS neg_mwh,
-         -- Revenue and the energy behind it, both restricted to sane prices
-         -- (Section 5: the tails run to tens of millions of dollars).
-         sum(CASE WHEN standardized_quantity > 0
-                   AND standardized_price BETWEEN 0 AND 1000
-                  THEN standardized_quantity * standardized_price
-                  ELSE 0 END)                              AS rev,
-         sum(CASE WHEN standardized_quantity > 0
-                   AND standardized_price BETWEEN 0 AND 1000
-                  THEN standardized_quantity ELSE 0 END)   AS priced_mwh
-    FROM read_parquet('%s')
+  WITH t AS (
+    SELECT %s AS ba,
+           %s AS market_type,
+           %s AS product,
+           %s AS class,
+           %s AS term,
+           standardized_quantity AS raw_qty,
+           CASE WHEN rate_units = '$/KWH' THEN standardized_quantity / 1000.0
+                ELSE standardized_quantity END AS qty,
+           CASE WHEN rate_units = '$/KWH' THEN standardized_price * 1000.0
+                ELSE standardized_price END AS px
+      FROM read_parquet('%s')
+  )
+  SELECT '%s' AS year_quarter, ba, market_type, product, class, term,
+         count(*)                                             AS n_rows,
+         sum(CASE WHEN qty > 0 THEN qty ELSE 0 END)           AS pos_mwh,
+         sum(CASE WHEN qty < 0 THEN -qty ELSE 0 END)          AS neg_mwh,
+         sum(CASE WHEN raw_qty > 0 THEN raw_qty ELSE 0 END)   AS pos_mwh_raw,
+         sum(CASE WHEN qty > 0 AND px BETWEEN 0 AND 1000
+                  THEN qty * px ELSE 0 END)                   AS rev,
+         sum(CASE WHEN qty > 0 AND px BETWEEN 0 AND 1000
+                  THEN qty ELSE 0 END)                        AS priced_mwh
+    FROM t
    GROUP BY 1, 2, 3, 4, 5, 6",
-  q, NR("point_of_delivery_balancing_authority"), NR("type_of_rate"),
-  NR("product_name"), NR("class_name"), NR("term_name"),
-  eqr("core_ferceqr__transactions", q))
+                                NR("point_of_delivery_balancing_authority"), NR("type_of_rate"),
+                                NR("product_name"), NR("class_name"), NR("term_name"),
+                                eqr("core_ferceqr__transactions", q),
+                                q)
 
 # ---------------------------------------------------------------------------
 # Contracts: same idea, minus market type, which contracts do not record.
@@ -137,7 +145,7 @@ for (i in seq_along(QUARTERS)) {
 }
 
 # ---------------------------------------------------------------------------
-# Combine whatever parts exist into the three files the app reads.
+# Combine whatever parts exist into the four files the app reads.
 # ---------------------------------------------------------------------------
 message("combining parts ...")
 
@@ -149,8 +157,23 @@ add_year <- function(d) d |>
   mutate(year = as.numeric(substr(year_quarter, 1, 4)) +
                 (as.numeric(substr(year_quarter, 6, 6)) - 1) / 4)
 
-tx_cube <- bind_rows(lapply(parts, `[[`, "tx")) |> add_year()
-ct_cube <- bind_rows(lapply(parts, `[[`, "ct")) |> add_year()
+# Filers write codes inconsistently (CISO, ciso, CPLe), which splits one region
+# across several filter entries. Normalize the case, then re-aggregate so the
+# duplicates merge back into one row.
+tidy_codes <- function(d, measures) {
+  keys <- setdiff(names(d), measures)
+  cats <- intersect(keys, c("ba", "market_type", "product", "class", "term"))
+  d |>
+    mutate(across(all_of(cats), \(x) toupper(trimws(x)))) |>
+    group_by(across(all_of(keys))) |>
+    summarise(across(all_of(measures), sum), .groups = "drop")
+}
+
+tx_cube <- bind_rows(lapply(parts, `[[`, "tx")) |>
+  tidy_codes(c("n_rows", "pos_mwh", "neg_mwh", "pos_mwh_raw",
+               "rev", "priced_mwh")) |> add_year()
+ct_cube <- bind_rows(lapply(parts, `[[`, "ct")) |>
+  tidy_codes(c("n_rows", "n_priced", "rate_sum")) |> add_year()
 ct_q    <- bind_rows(lapply(parts, `[[`, "cq")) |> add_year()
 
 write.csv(tx_cube, "Dashboard/data/tx_cube.csv",     row.names = FALSE)
@@ -175,6 +198,7 @@ sellers <- dbGetQuery(con, sprintf("
    WHERE seller_company_name IS NOT NULL
    GROUP BY 1 ORDER BY contracts DESC",
   eqr("core_ferceqr__contracts", last_q)))
+sellers$top_region <- toupper(sellers$top_region)
 
 write.csv(sellers, "Dashboard/data/sellers.csv",     row.names = FALSE)
 

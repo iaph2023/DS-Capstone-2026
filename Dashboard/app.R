@@ -72,6 +72,9 @@ ui <- fluidPage(
 
       selectizeInput("term", "Term", choices = TERMS, multiple = TRUE,
                      options = list(placeholder = "all terms")),
+      
+      checkboxInput("fixkwh",
+                    "Apply the kWh unit correction (see Notes)", value = TRUE),
 
       actionButton("reset", "Clear filters", class = "btn-sm"),
       hr(),
@@ -129,6 +132,9 @@ server <- function(input, output, session) {
   })
 
   using_contracts <- reactive(input$measure == "ct_rows")
+  
+  # Which energy column to read: corrected, or the raw values the file holds.
+  qty_col <- reactive(if (input$fixkwh) "pos_mwh" else "pos_mwh_raw")
 
   # Apply the sidebar to whichever cube the measure needs. Contracts do not
   # record a market type, so that filter is ignored there and the note says so.
@@ -150,7 +156,9 @@ server <- function(input, output, session) {
       d |> group_by(across(all_of(by))) |>
         summarise(value = sum(rev) / pmax(sum(priced_mwh), 1), .groups = "drop")
     } else {
-      col <- if (using_contracts()) "n_rows" else input$measure
+      col <- if (using_contracts())            "n_rows"
+      else if (input$measure == "pos_mwh") qty_col()
+      else                               input$measure
       d |> group_by(across(all_of(by))) |>
         summarise(value = sum(.data[[col]]), .groups = "drop")
     }
@@ -173,9 +181,6 @@ server <- function(input, output, session) {
   })
 
   # -- summary tiles -------------------------------------------------------
-  statbox <- function(n, l) renderUI(div(class = "stat",
-    div(class = "n", n), div(class = "l", l)))
-
   output$stat1 <- renderUI({
     v <- measure_of(dat(), character(0))$value
     div(class = "stat", div(class = "n", fmt(v)), div(class = "l", mlabel()))
@@ -193,12 +198,16 @@ server <- function(input, output, session) {
   output$stat4 <- renderUI({
     if (using_contracts()) {
       q <- ct_q |> filter(year >= input$yrs[1], year <= input$yrs[2] + 0.75)
-      div(class = "stat", div(class = "n", fmt(sum(q$n_contracts))),
-          div(class = "l", "Contracts (unfiltered)"))
+      # A contract still in force is refiled every quarter, so summing distinct
+      # counts across quarters counts it once per quarter. Show the latest
+      # quarter in range, where the number is actually correct.
+      latest <- q |> slice_max(year, n = 1)
+      div(class = "stat", div(class = "n", fmt(latest$n_contracts[1])),
+          div(class = "l", paste("Contracts in", latest$year_quarter[1])))
     } else {
-      d <- dat()
-      pct <- 100 * sum(d$pos_mwh[d$market_type == "RTO/ISO"]) /
-                   pmax(sum(d$pos_mwh), 1)
+      d  <- dat(); qc <- qty_col()
+      pct <- 100 * sum(d[[qc]][d$market_type == "RTO/ISO"]) /
+        pmax(sum(d[[qc]]), 1)
       div(class = "stat", div(class = "n", sprintf("%.0f%%", pct)),
           div(class = "l", "Energy via RTO/ISO"))
     }
@@ -243,12 +252,14 @@ server <- function(input, output, session) {
     if (length(input$ba))   d <- d |> filter(ba      %in% input$ba)
     if (length(input$prod)) d <- d |> filter(product %in% input$prod)
     if (length(input$term)) d <- d |> filter(term    %in% input$term)
-
+    
+    qc <- qty_col()
+    
     d <- d |>
       group_by(ba) |>
-      summarise(rows = sum(n_rows), mwh = sum(pos_mwh),
+      summarise(rows = sum(n_rows), mwh = sum(.data[[qc]]),
                 rto_rows = sum(n_rows[market_type == "RTO/ISO"]),
-                rto_mwh  = sum(pos_mwh[market_type == "RTO/ISO"]),
+                rto_mwh  = sum(.data[[qc]][market_type == "RTO/ISO"]),
                 .groups = "drop") |>
       filter(mwh > 0) |>
       slice_max(mwh, n = 18) |>
@@ -285,10 +296,15 @@ server <- function(input, output, session) {
     market type, product, class and term. The app sums that summary, so any
     combination of filters is exact for the additive measures.</p>
 
-    <p class='note'><b>Energy</b> counts only positive quantities. About a fifth
-    of transaction rows carry a negative quantity, which appears to be the buy
-    side of a market settlement, and summing them raw gives a net position
-    rather than a volume.</p>
+          <p class='note'><b>Energy</b> counts only positive quantities, since about a
+    fifth of transaction rows are negative and appear to be the buy side of a
+    market settlement. It also applies a unit correction. The column PUDL calls
+    standardized_quantity is not standardized: it holds whatever unit the filer
+    used, and rate_units is what says which. Rows filed in dollars per
+    kilowatt-hour are a thousand times too large, and although they are only
+    0.03%% of the table they carry about 92%% of all reported energy. Those
+    rows are divided by a thousand here. Untick the box in the sidebar to see
+    the column exactly as it is published.</p>
 
     <p class='note'><b>Price</b> is weighted by energy, not an average of
     prices, and is trimmed to $0-1000/MWh. The untrimmed column runs from
@@ -296,8 +312,10 @@ server <- function(input, output, session) {
 
     <p class='note'><b>Contract rows</b> are rows, not contracts. One agreement
     is filed as one row per product and rate, and is refiled every quarter it
-    stays in force. The unfiltered contract count in the tile above is a
-    distinct count and is only correct at the quarter level.</p>
+    stays in force, so the row count overstates the number of agreements by
+    about three and a half times. The contract tile reports a distinct count
+    for a single quarter, which is the only level at which that count is
+    correct.</p>
 
     <p class='note'><b>Coverage.</b> %d quarters loaded, %s to %s. Sellers tab
     is the most recent quarter only. ERCOT, Alaska and Hawaii are outside
